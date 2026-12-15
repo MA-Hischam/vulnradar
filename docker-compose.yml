@@ -1,0 +1,55 @@
+# VulnRadar – start everything with:  docker compose up --build
+# Only the gateway is published (http://localhost:8080); everything else stays on the internal network.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: vulnradar
+      POSTGRES_USER: vulnradar
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vulnradar}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vulnradar -d vulnradar"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  vuln:
+    build: ./vuln-service
+    environment:
+      DATABASE_URL: postgresql://vulnradar:${POSTGRES_PASSWORD:-vulnradar}@db:5432/vulnradar
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-change-me-internal}
+      NVD_API_KEY: ${NVD_API_KEY:-}
+      SYNC_HOUR: ${SYNC_HOUR:-2}
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  inventory:
+    build: ./inventory-service
+    environment:
+      DATABASE_URL: postgresql://vulnradar:${POSTGRES_PASSWORD:-vulnradar}@db:5432/vulnradar
+      JWT_SECRET: ${JWT_SECRET:-change-me-jwt}
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-change-me-internal}
+      VULN_URL: http://vuln:8000
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+
+  gateway:
+    build:
+      context: .
+      dockerfile: gateway/Dockerfile
+    environment:
+      JWT_SECRET: ${JWT_SECRET:-change-me-jwt}
+      INVENTORY_URL: http://inventory:3001
+      VULN_URL: http://vuln:8000
+    ports:
+      - "8080:8080"
+    depends_on: [inventory, vuln]
+    restart: unless-stopped
+
+volumes:
+  db-data:

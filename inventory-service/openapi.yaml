@@ -1,0 +1,294 @@
+openapi: 3.1.0
+info:
+  title: VulnRadar Inventory & Auth Service
+  version: 1.0.0
+  description: >
+    Accounts, organisations, assets, installed software and vulnerability findings.
+    All paths are reached through the API Gateway under /api. Except for /auth/*,
+    every request needs a bearer token (JWT) obtained from /auth/token or /auth/register.
+servers:
+  - url: /api
+    description: via API Gateway
+security:
+  - oauth2: []
+tags:
+  - name: Auth
+  - name: Assets
+  - name: Software
+  - name: Findings
+  - name: Dashboard
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Create an organisation and its first administrator
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [organization, email, password]
+              properties:
+                organization: { type: string, example: Clinic Demo }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 8 }
+      responses:
+        '201': { description: Account created, content: { application/json: { schema: { $ref: '#/components/schemas/Token' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+  /auth/token:
+    post:
+      tags: [Auth]
+      summary: OAuth2 password flow – exchange e-mail and password for a JWT
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                grant_type: { type: string, enum: [password] }
+                username: { type: string, description: E-mail address }
+                password: { type: string }
+      responses:
+        '200': { description: Token issued, content: { application/json: { schema: { $ref: '#/components/schemas/Token' } } } }
+        '401': { $ref: '#/components/responses/Error' }
+  /me:
+    get:
+      tags: [Auth]
+      summary: The signed-in user and organisation
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  email: { type: string }
+                  role: { type: string }
+                  org_id: { type: integer }
+                  organization: { type: string }
+
+  /assets:
+    get:
+      tags: [Assets]
+      summary: List assets, highest risk first
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AssetSummary' } } } } }
+    post:
+      tags: [Assets]
+      summary: Create an asset
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AssetInput' } } } }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Asset' } } } }
+        '409': { $ref: '#/components/responses/Error' }
+  /assets/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Assets]
+      summary: One asset with its installed software
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Asset'
+                  - type: object
+                    properties:
+                      software: { type: array, items: { $ref: '#/components/schemas/Software' } }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [Assets]
+      summary: Update an asset
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AssetInput' } } } }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Asset' } } } }
+    delete:
+      tags: [Assets]
+      summary: Delete an asset with its software and findings
+      responses:
+        '204': { description: Deleted }
+  /assets/{id}/software:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post:
+      tags: [Software]
+      summary: Add installed software (triggers vulnerability matching)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [vendor, product, version]
+              properties:
+                vendor: { type: string, example: 7-zip, description: NVD/CPE vendor name }
+                product: { type: string, example: 7-zip, description: NVD/CPE product name }
+                version: { type: string, example: '22.01' }
+      responses:
+        '201': { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Software' } } } }
+  /software/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    put:
+      tags: [Software]
+      summary: Change the installed version (e.g. after patching)
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [version], properties: { version: { type: string } } } } }
+      responses:
+        '200': { description: Updated, content: { application/json: { schema: { $ref: '#/components/schemas/Software' } } } }
+    delete:
+      tags: [Software]
+      summary: Remove software from an asset
+      responses:
+        '204': { description: Deleted }
+
+  /findings:
+    get:
+      tags: [Findings]
+      summary: Findings, ordered by priority and risk score
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [open, in_progress, fixed, accepted, active] }, description: "'active' = open or in progress" }
+        - { name: priority, in: query, schema: { type: string, enum: [critical, high, medium, low] } }
+        - { name: assetId, in: query, schema: { type: integer } }
+        - { name: cveId, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 500 } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Finding' } } } } }
+  /findings/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    patch:
+      tags: [Findings]
+      summary: Change the status of a finding
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: string, enum: [open, in_progress, fixed, accepted] }
+      responses:
+        '200': { description: Updated }
+        '404': { $ref: '#/components/responses/Error' }
+  /findings/refresh:
+    post:
+      tags: [Findings]
+      summary: Re-match all software of the organisation against the Vuln Service now
+      responses:
+        '200':
+          description: Done
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  matched: { type: integer }
+                  pending:
+                    type: array
+                    description: Products whose CVE data is still being downloaded from NVD
+                    items: { type: object, properties: { vendor: { type: string }, product: { type: string } } }
+
+  /dashboard:
+    get:
+      tags: [Dashboard]
+      summary: Key figures and the top open findings
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  critical_open: { type: integer }
+                  kev_open: { type: integer }
+                  open_total: { type: integer }
+                  mean_days_to_fix: { type: [number, 'null'] }
+                  assets: { type: integer }
+                  software: { type: integer }
+                  by_priority: { type: object, additionalProperties: { type: integer } }
+                  top_findings: { type: array, items: { $ref: '#/components/schemas/Finding' } }
+
+components:
+  securitySchemes:
+    oauth2:
+      type: oauth2
+      flows:
+        password:
+          tokenUrl: /api/auth/token
+          scopes: {}
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { type: integer } }
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { type: object, properties: { detail: { type: string } } } } }
+  schemas:
+    Token:
+      type: object
+      properties:
+        access_token: { type: string }
+        token_type: { type: string, example: bearer }
+    AssetInput:
+      type: object
+      required: [hostname]
+      properties:
+        hostname: { type: string, example: fw-01 }
+        type: { type: string, enum: [server, workstation, network, medical, other] }
+        criticality: { type: integer, minimum: 1, maximum: 5, description: '5 = most important' }
+        location: { type: string }
+    Asset:
+      allOf:
+        - $ref: '#/components/schemas/AssetInput'
+        - type: object
+          properties:
+            id: { type: integer }
+            org_id: { type: integer }
+            created_at: { type: string, format: date-time }
+    AssetSummary:
+      allOf:
+        - $ref: '#/components/schemas/Asset'
+        - type: object
+          properties:
+            software_count: { type: integer }
+            open_findings: { type: integer }
+            max_risk: { type: [integer, 'null'] }
+    Software:
+      type: object
+      properties:
+        id: { type: integer }
+        asset_id: { type: integer }
+        vendor: { type: string }
+        product: { type: string }
+        version: { type: string }
+        open_findings: { type: integer }
+    Finding:
+      type: object
+      properties:
+        id: { type: integer }
+        cve_id: { type: string, example: CVE-2025-0411 }
+        cvss_score: { type: [number, 'null'] }
+        in_kev: { type: boolean, description: Listed in the CISA Known Exploited Vulnerabilities catalogue }
+        kev_due: { type: [string, 'null'], format: date }
+        summary: { type: string }
+        risk_score: { type: integer, description: 'CVSS × 7 + asset criticality × 6 (0-100)' }
+        priority: { type: string, enum: [critical, high, medium, low] }
+        status: { type: string, enum: [open, in_progress, fixed, accepted] }
+        software_id: { type: integer }
+        vendor: { type: string }
+        product: { type: string }
+        version: { type: string }
+        asset_id: { type: integer }
+        hostname: { type: string }
+        criticality: { type: integer }
+        first_seen: { type: string, format: date-time }
+        fixed_at: { type: [string, 'null'], format: date-time }
